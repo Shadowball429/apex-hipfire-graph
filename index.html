@@ -912,6 +912,12 @@
         if (w.patternCoeff != null) parts.push("係数x" + fmt(w.patternCoeff, 2));
         if (w.patternRadius != null) parts.push("パターン半径" + fmt(w.patternRadius, 1) + "°*");
         if (w.spreadMult != null) parts.push("拡散x" + fmt(w.spreadMult, 2));
+        if (!isPattern(w) && w.spreadStand != null) {
+          var ratioStand = minRatioOf(w, "stand");
+          if (Math.abs(ratioStand - 1) > 0.001) {
+            parts.push("基礎" + fmt(w.spreadStand, 2) + "°×最低拡散率" + fmt(ratioStand, 2));
+          }
+        }
         if (isHalfHalf(w) && w.hopupBaseDps != null && w.hopupEnhancedDps != null) {
           parts.push("通常" + fmtTrim(w.hopupBaseDps) + " / " + enhancedLabel(w) + fmtTrim(w.hopupEnhancedDps) + " の平均DPSから換算");
         }
@@ -937,8 +943,8 @@
           + '<th class="num">基本<br>ダメージ</th>'
           + '<th class="num">連射速度<br>(発/秒)</th>'
           + '<th class="num">DPS<br>（ボルト' + esc(boltLabel(state.boltLevel)) + '）</th>'
-          + '<th class="num">静止°</th>'
-          + '<th class="num col-inc">連射増加<br>最大°</th>'
+          + '<th class="num">最低拡散<br>（静止）°</th>'
+          + '<th class="num col-inc">連射増加<br>最大°<br>（基礎値基準）</th>'
           + "</tr></thead><tbody>";
         usable.forEach(function (w) {
           var patternTheta = isPattern(w) ? thetaOf(w, "stand", "base", state.sgScale, 0) : null;
@@ -948,7 +954,7 @@
             + '<td class="num">' + (w.fireRate == null ? "-" : fmtTrim(w.fireRate)) + "</td>"
             + '<td class="num"><strong>' + (total == null ? "-" : fmt(total)) + "</strong></td>"
             + '<td class="num">' + (patternTheta != null ? fmt(patternTheta, 2) + "*"
-              : w.spreadStand != null ? fmt(w.spreadStand, 2) : "-") + "</td>"
+              : w.spreadStand != null ? fmt(minRatioOf(w, "stand") * w.spreadStand, 2) : "-") + "</td>"
             + '<td class="num col-inc">' + (w.incMaxGround != null ? "+" + fmt(w.incMaxGround, 2) : "-") + "</td>"
             + "</tr>";
         });
@@ -960,7 +966,8 @@
         }
         html += '<p class="note">出典: <a href="' + esc(data.sourceUrl || "https://apexlegends.swiki.jp/index.php?%E6%AD%A6%E5%99%A8")
           + '" target="_blank" rel="noreferrer">Apex Legends Wiki「武器」</a>'
-          + "ページ上部メニューにある各武器の個別ページ。DPS・基本ダメージ・連射速度は"
+          + "ページ上部メニューにある各武器の個別ページ。最低拡散（静止）欄は最低拡散率×拡散基礎値で、"
+          + "最低拡散率＝ttkdbの初期拡散÷拡散基礎値です（率が1.0でない武器は武器名の横に基礎値と率を表示します）。DPS・基本ダメージ・連射速度は"
           + "個別ページ基本情報表、拡散値は同じ個別ページの「拡散等」表から取得します。"
           + "ショットガンは基本情報表のペレット数と「その他の情報」の散弾パターンデフォルト係数、"
           + "アキンボ武器は個別ページ「アキンボ」節の値を取得し、シングルとは別行で表示します"
