@@ -290,7 +290,7 @@
       };
 
       var state = {
-        posture: "stand", spreadMode: "max", laserLevel: 0, boltLevel: 0,
+        posture: "stand", spreadMode: "sim", laserLevel: 0, boltLevel: 0,
         angleMode: "half", targetW: 0.6, targetH: 1.8, sgScale: 1, aimSigma: 0,
         maxDist: 30, cursor: 10, selected: null
       };
@@ -375,7 +375,7 @@
           : posture === "crouch" ? w.spreadCrouch
           : w.spreadAir;
         if (base == null) return null;
-        var incMax = mode === "base" ? 0
+        var incMax = (mode === "base" || mode === "sim") ? 0
           : posture === "crouch" ? w.incMaxCrouch
           : posture === "air" ? w.incMaxAir
           : w.incMaxGround;
@@ -448,12 +448,75 @@
           pellets: pellets
         };
       }
+
+      /** Per-shot spread-transition simulation (fastest mag dump).
+       * Spread starts at the posture base, grows by the per-shot
+       * increase (capped at base + incMax), and recovers during
+       * intervals beyond the recovery delay at the recovery rate
+       * (floored at base). Burst weapons use burstCount/burstDelay;
+       * intra-burst interval is derived from the effective fire
+       * rate. Returns the time-weighted average hit rate over a
+       * no-magazine-attachment magazine, or null when inputs are
+       * missing (caller falls back to the fixed-theta model). */
+      function simHitRate(w, distance) {
+        if (w.patternCoeff != null || w.patternRadius != null) return null;
+        var posture = state.posture;
+        var base = posture === "stand" ? w.spreadStand
+          : posture === "run" ? w.spreadRun
+          : posture === "sprint" ? w.spreadSprint
+          : posture === "crouch" ? w.spreadCrouch
+          : w.spreadAir;
+        if (base == null || !w.fireRate) return null;
+        var inc = posture === "crouch" ? w.spreadIncPerShotCrouch
+          : posture === "air" ? w.spreadIncPerShotAir
+          : w.spreadIncPerShotStand;
+        if (inc == null) inc = w.spreadIncPerShot;
+        if (inc == null) return null;
+        var incMax = posture === "crouch" ? w.incMaxCrouch
+          : posture === "air" ? w.incMaxAir
+          : w.incMaxGround;
+        var cap = base + (incMax || 0);
+        var lv = state.laserLevel || 0;
+        var recDelay = lv && w["laserRecoveryDelayLv" + lv] != null
+          ? w["laserRecoveryDelayLv" + lv] : w.spreadRecoveryDelay;
+        var recRate = lv && w["laserRecoveryRateLv" + lv] != null
+          ? w["laserRecoveryRateLv" + lv] : w.spreadRecoveryRate;
+        var mult = laserMultOf(w, lv) * (w.spreadMult == null ? 1 : w.spreadMult);
+        var shots = w.magNone || 1;
+        var interval = 1 / w.fireRate;
+        var burst = w.burstCount, burstDelay = w.burstDelay;
+        var intra = interval;
+        if (burst && burst > 1 && burstDelay != null) {
+          intra = (burst / w.fireRate - burstDelay) / (burst - 1);
+          if (!(intra > 0)) intra = interval;
+        }
+        var spread = base, weighted = 0, totalWeight = 0;
+        for (var i = 0; i < shots; i++) {
+          var gap = (i === shots - 1) ? interval
+            : (burst && burst > 1 && burstDelay != null && (i + 1) % burst === 0)
+              ? burstDelay : intra;
+          var theta = spread * mult;
+          var halfAngle = state.angleMode === "half" ? theta : theta / 2;
+          var r = distance * Math.tan(halfAngle * Math.PI / 180);
+          weighted += hitProbability(r, state.targetW, state.targetH) * gap;
+          totalWeight += gap;
+          spread = Math.min(cap, spread + inc);
+          if (i < shots - 1 && recDelay != null && recRate != null && gap > recDelay) {
+            spread = Math.max(base, spread - recRate * (gap - recDelay));
+          }
+        }
+        return totalWeight > 0 ? weighted / totalWeight : null;
+      }
       /** Hip-fire theoretical DPS at a distance. */
       function theoryValue(w, distance) {
         var total = dpsOf(w);
         if (total == null) return null;
         var pellet = pelletHitRate(w, distance);
         if (pellet) return total * pellet.rate;
+        if (state.spreadMode === "sim") {
+          var sim = simHitRate(w, distance);
+          if (sim != null) return total * sim;
+        }
         var theta = thetaOf(w, state.posture, state.spreadMode, state.sgScale, state.laserLevel);
         if (theta == null) return null;
         var halfAngle = (isPattern(w) || state.angleMode === "half") ? theta : theta / 2;
@@ -518,8 +581,9 @@
           state.posture = v; renderAll();
         }));
         row1.appendChild(segmented("拡散値", [
-          { key: "base", label: "基礎値（初弾）" },
-          { key: "max", label: "連射最大" }
+          { key: "sim", label: "弾ごと遷移（最速撃ち切り）" },
+          { key: "base", label: "基礎値（初弾・比較用）" },
+          { key: "max", label: "連射最大（比較用）" }
         ], state.spreadMode, function (v) { state.spreadMode = v; renderAll(); }));
         row1.appendChild(segmented("横軸", [15, 30, 50].map(function (n) {
           return { key: n, label: n + "m" };
@@ -541,7 +605,7 @@
         var cond = document.getElementById("chart-cond");
         var postureLabel = "";
         POSTURES.forEach(function (p) { if (p.key === state.posture) postureLabel = p.label; });
-        cond.textContent = postureLabel + "・" + (state.spreadMode === "max" ? "連射最大" : "基礎値")
+        cond.textContent = postureLabel + "・" + (state.spreadMode === "sim" ? "弾ごと遷移・最速撃ち切り" : state.spreadMode === "max" ? "連射最大（比較用）" : "基礎値（比較用）")
           + (state.boltLevel > 0 ? "・ボルトLv" + state.boltLevel : "")
           + (state.laserLevel > 0 ? "・レーザーLv" + state.laserLevel : "")
           + (state.aimSigma > 0 ? "・照準ブレσ" + fmt(state.aimSigma, 2) + "°" : "");
@@ -764,6 +828,7 @@
           + "シングル時と同じ値として扱います。"
           + "ショットガンボルトは連射速度を上げるためDPSが上がります。"
           + "上の「ショットガンボルト」切替でレベル別DPSを切り替えられます。</p>"
+          + "<p>拡散値「弾ごと遷移（最速撃ち切り）」（既定）では、拡散が最低拡散（姿勢別の基礎値）から始まり、撃つたびに1発あたり増加量（ttkdb取得）だけ広がって増加量最大で止まり、次の弾までの間隔が回復遅延を超えた分だけ回復速度で戻る遷移を、マガジン無の装填数分シミュレーションし、時間で重み付けした平均命中率をDPSに掛けます。バースト武器はバースト弾数とバースト間隔（最終弾から次の初弾までと解釈、回復遅延は最後の射撃から数えます）で発射時刻を刻み、バースト内の間隔は実効連射速度から逆算します。プレイヤーが意図的に待つ運用は含めません。プラウラー（間隔0.23秒＜回復遅延0.28秒）とヘムロック（0.25＜0.30）は引きっぱなしでは回復せず、ネメシス（回復速度100）はバーストごとにほぼ最低拡散へ戻ります。遷移項目が取得できない武器は基礎値固定にフォールバックします。ショットガンのペレット判定には遷移を適用しません。基礎値／連射最大は比較用モードです。</p>"
           + "<p>レーザーサイト（SMGとP2020）は、アタッチメントページ記載のレベル別倍率"
           + "（Lv1 x" + m(0) + " / Lv2 x" + m(1) + " / Lv3 x" + m(2) + "）を"
           + "拡散基礎値・射撃増加量・増加量最大のすべてに掛けます。"
